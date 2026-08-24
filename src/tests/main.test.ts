@@ -430,6 +430,102 @@ describe("Micropub", () => {
 		assert.equal(token, serverData.token);
 	});
 
+	it("Get token - returned me has same auth endpoint via discovery", async () => {
+		const differentMe = "https://other-user.example.com";
+		const pageHtmlWithAuth = `<html><head>
+			<link rel="authorization_endpoint" href="${serverData.endpoints.authorization_endpoint}" />
+			<link rel="token_endpoint" href="${serverData.endpoints.token_endpoint}" />
+			<link rel="micropub" href="${serverData.endpoints.micropub}" />
+		</head></html>`;
+
+		mock.method(global, "fetch", (url: string) => {
+			if (url === differentMe || url.startsWith(differentMe)) {
+				return {
+					status: 200,
+					ok: true,
+					text: () => pageHtmlWithAuth,
+					headers: new Headers({ "Content-Type": "text/html" }),
+				};
+			}
+
+			return {
+				status: 200,
+				ok: true,
+				json: () => ({
+					access_token: serverData.token,
+					me: differentMe,
+					scope: "create delete update",
+				}),
+			};
+		});
+
+		const micropub = new Micropub(fullOptions);
+		const token = await micropub.getToken("code");
+		assert.equal(token, serverData.token);
+	});
+
+	it("Get token - returned me has different auth endpoint throws error", async () => {
+		const differentMe = "https://attacker.example.com";
+		const pageHtmlWithDifferentAuth = `<html><head>
+			<link rel="authorization_endpoint" href="https://attacker.example.com/auth" />
+			<link rel="token_endpoint" href="https://attacker.example.com/token" />
+			<link rel="micropub" href="https://attacker.example.com/micropub" />
+		</head></html>`;
+
+		mock.method(global, "fetch", (url: string) => {
+			if (url === differentMe || url.startsWith(differentMe)) {
+				return {
+					status: 200,
+					ok: true,
+					text: () => pageHtmlWithDifferentAuth,
+					headers: new Headers({ "Content-Type": "text/html" }),
+				};
+			}
+
+			return {
+				status: 200,
+				ok: true,
+				json: () => ({
+					access_token: serverData.token,
+					me: differentMe,
+					scope: "create delete update",
+				}),
+			};
+		});
+
+		const micropub = new Micropub(fullOptions);
+		await assert.rejects(() => micropub.getToken("code"), (err: unknown) => {
+			assert.ok(err instanceof MicropubError);
+			assert.ok(
+				err.message.includes("authorization"),
+				`Expected error about authorization, got: ${err.message}`,
+			);
+			return true;
+		});
+	});
+
+	it("Get token - exact me match skips re-discovery", async () => {
+		let discoveryCallCount = 0;
+		mock.method(global, "fetch", (url: string) => {
+			if (url === baseOptions.me || url.startsWith(baseOptions.me)) {
+				discoveryCallCount++;
+			}
+			return {
+				status: 200,
+				ok: true,
+				json: () => ({
+					access_token: serverData.token,
+					me: baseOptions.me,
+					scope: "create delete update",
+				}),
+			};
+		});
+
+		const micropub = new Micropub(fullOptions);
+		await micropub.getToken("code");
+		assert.equal(discoveryCallCount, 0);
+	});
+
 	it("exchanges a metadata callback after validating its state and issuer", async () => {
 		const fetchMock = mock.method(global, "fetch", () => ({
 			status: 200,
