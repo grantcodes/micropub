@@ -24,6 +24,10 @@ jobs:
         name: Checkout code
         if: ${{ steps.release.outputs.release_created }}
 
+      - uses: pnpm/action-setup@v4
+        name: Setup pnpm
+        if: ${{ steps.release.outputs.release_created }}
+
       - uses: actions/setup-node@v3
         name: Setup node
         with:
@@ -32,18 +36,18 @@ jobs:
           package-manager-cache: false
         if: ${{ steps.release.outputs.release_created }}
 
-      - run: npm ci
+      - run: pnpm install --frozen-lockfile
         name: Install dependencies
         if: ${{ steps.release.outputs.release_created }}
 
-      - run: npm test
+      - run: pnpm test
         name: Run tests
         if: ${{ steps.release.outputs.release_created }}
 
-      - run: npm run build
+      - run: pnpm build
         name: Run build
         if: ${{ steps.release.outputs.release_created }}
 
-      - run: npm publish --provenance --access public
+      - run: pnpm publish --provenance --access public
         name: Publish to NPM
         if: ${{ steps.release.outputs.release_created }}
