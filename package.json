@@ -26,7 +26,7 @@
 	"author": "Grant Richmond <mail@grant.codes> (https://grant.codes)",
 	"license": "MIT",
 	"dependencies": {
-		"qs": "^6.14.1",
+		"qs": "^6.17.1",
 		"rel-parser": "^2.0.0"
 	},
 	"scripts": {
@@ -47,7 +47,7 @@
 		"@biomejs/biome": "2.3.11",
 		"@grantcodes/commit": "^2.0.0",
 		"@types/node": "^24.10.7",
-		"@types/qs": "^6.14.0",
+		"@types/qs": "^6.15.1",
 		"npm-run-all": "^4.1.5",
 		"tsup": "^8.5.1",
 		"typescript": "^5.9.3"
