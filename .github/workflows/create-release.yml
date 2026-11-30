@@ -14,21 +14,21 @@ jobs:
   release-please:
     runs-on: ubuntu-latest
     steps:
-      - uses: googleapis/release-please-action@v4
+      - uses: googleapis/release-please-action@v5
         name: Create release PR
         id: release
         with:
           release-type: node
 
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v7
         name: Checkout code
         if: ${{ steps.release.outputs.release_created }}
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         name: Setup pnpm
         if: ${{ steps.release.outputs.release_created }}
 
-      - uses: actions/setup-node@v3
+      - uses: actions/setup-node@v7
         name: Setup node
         with:
           node-version: 24
