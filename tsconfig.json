@@ -2,7 +2,7 @@
   "compilerOptions": {
     "target": "ESNext",
     "outDir": "dist",
-    "moduleResolution": "Node",
+    "moduleResolution": "Bundler",
     "module": "ESNext",
     "lib": ["dom", "DOM.Iterable", "esnext"],
     "esModuleInterop": true,
@@ -11,6 +11,7 @@
     "skipLibCheck": true,
     "declaration": true,
     "typeRoots": ["node_modules/@types", "src/types"],
+    "types": ["node"],
     "allowSyntheticDefaultImports": true
   },
   "include": ["src"],
