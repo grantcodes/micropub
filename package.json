@@ -44,7 +44,7 @@
 		"trailingComma": "all"
 	},
 	"devDependencies": {
-		"@biomejs/biome": "2.3.11",
+		"@biomejs/biome": "2.6.10",
 		"@grantcodes/commit": "^2.0.0",
 		"@types/node": "^26.6.11",
 		"@types/qs": "^6.15.1",
