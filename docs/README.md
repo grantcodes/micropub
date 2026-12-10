@@ -56,6 +56,7 @@ micropub.options = { token: 'newtoken' };
 ### Getting site endpoints
 
 You can get the various endpoints for a website - either from headers or `link` tags.
+It prefers values from IndieAuth metadata endpoints, but falls back to the legacy auth and token endpoint rel values.
 
 It returns an object with `auth`, `token`, and `micropub` properties with the urls of the endpoints.
 
@@ -80,16 +81,20 @@ const { micropubEndpoint } = micropub.options;
 // and then handle directing user to this url to authenticate
 ```
 
-Because this method also calls the `getEndpointsFromUrl` method the instance will also hold the found endpoints. You will probably want to store at least the micropub endpoint somehow.
+Because this method also calls `getEndpointsFromUrl`, the instance holds the discovered endpoints and issuer. Retain the instance across the redirect, or securely store its options for the authorization session and restore them when handling the callback. These options include the `state` and PKCE code verifier needed to complete the flow.
 
 ### Exchange your code for an access token
 
-The next step would be to exchange your code for an access token. You first need to initialize the library with the details you used to get the auth code and then pass the code to the auth token method:
+After the authorization redirect, pass the `code`, `state`, and `iss` parameters to the instance used to create the authorization URL:
 
 ```js
-const token = await micropub.getToken('auth_code');
+const token = await micropub.getToken({ code, state, iss });
 // Here you will probably want to save the token for future use
 ```
+
+For metadata-based discovery, `getToken()` checks that `state` and `iss` match the stored authorization state and metadata issuer before exchanging the code. With legacy endpoint discovery, no issuer is available to check; pass `state` to validate it.
+
+The previous `getToken('auth_code')` string option remains supported for compatibility, but it does not validate callback parameters and is deprecated.
 
 ### Querying the micropub endpoint
 
