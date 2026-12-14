@@ -119,6 +119,301 @@ describe("Micropub", () => {
 		assert.equal(endpoints.micropub, fullOptions.micropubEndpoint);
 	});
 
+	it("discovers IndieAuth endpoints from metadata", async () => {
+		const fetchMock = mock.method(global, "fetch", (url) => {
+			if (url === baseOptions.me) {
+				return {
+					ok: true,
+					url: baseOptions.me,
+					text: () => serverData.metadataPageHtml,
+					headers: new Headers({ "content-type": "text/html" }),
+				};
+			}
+
+			return {
+				ok: true,
+				json: () => ({ ...serverData.metadata, issuer: "https://example.com/" }),
+				headers: new Headers({ "content-type": "application/json" }),
+			};
+		});
+
+		const micropub = new Micropub(baseOptions);
+		const endpoints = await micropub.getEndpointsFromUrl(baseOptions.me);
+		assert.equal(endpoints.auth, serverData.metadata.authorization_endpoint);
+		assert.equal(endpoints.token, serverData.metadata.token_endpoint);
+		assert.equal(micropub.options.issuer, "https://example.com/");
+		assert.equal(micropub.options.metadataUrl, "https://example.com/metadata");
+		assert.equal(
+			fetchMock.mock.calls[1].arguments[0],
+			"https://example.com/metadata",
+		);
+	});
+
+	it("prefers HTTP Link metadata over HTML metadata", async () => {
+		const fetchMock = mock.method(global, "fetch", (url) => {
+			if (url === baseOptions.me) {
+				return {
+					ok: true,
+					url: baseOptions.me,
+					text: () => serverData.metadataPageHtml,
+					headers: new Headers({
+						"content-type": "text/html",
+						link: '<https://header.example/metadata>; rel="indieauth-metadata"',
+					}),
+				};
+			}
+
+			return {
+				ok: true,
+				json: () => ({
+					...serverData.metadata,
+					issuer: "https://header.example/",
+					authorization_endpoint: "https://header.example/auth",
+					token_endpoint: "https://header.example/token",
+				}),
+				headers: new Headers({ "content-type": "application/json" }),
+			};
+		});
+
+		const endpoints = await new Micropub(baseOptions).getEndpointsFromUrl(
+			baseOptions.me,
+		);
+		assert.equal(endpoints.auth, "https://header.example/auth");
+		assert.equal(
+			fetchMock.mock.calls[1].arguments[0],
+			"https://header.example/metadata",
+		);
+	});
+
+	it("does not discover HTML metadata from a non-HTML profile", async () => {
+		const fetchMock = mock.method(global, "fetch", () => ({
+			ok: true,
+			url: baseOptions.me,
+			text: () => `{"response": "is not HTML"}`,
+			headers: new Headers({ "content-type": "application/json" }),
+		}));
+
+		await assert.rejects(
+			new Micropub(baseOptions).getEndpointsFromUrl(baseOptions.me),
+			MicropubError,
+		);
+		assert.equal(fetchMock.mock.calls.length, 1);
+	});
+
+	it("resolves metadata relative to the final profile URL", async () => {
+		const fetchMock = mock.method(global, "fetch", (url) => {
+			if (url === baseOptions.me) {
+				return {
+					ok: true,
+					url: "https://example.com/profile",
+					text: () => serverData.metadataPageHtml,
+					headers: new Headers({ "content-type": "text/html" }),
+				};
+			}
+
+			return {
+				ok: true,
+				json: () => ({ ...serverData.metadata, issuer: "https://example.com/" }),
+				headers: new Headers({ "content-type": "application/json" }),
+			};
+		});
+
+		await new Micropub(baseOptions).getEndpointsFromUrl(baseOptions.me);
+		assert.equal(
+			fetchMock.mock.calls[1].arguments[0],
+			"https://example.com/metadata",
+		);
+	});
+
+	it("uses legacy IndieAuth relations only without metadata", async () => {
+		const fetchMock = mock.method(global, "fetch", () => ({
+			ok: true,
+			url: baseOptions.me,
+			text: () => serverData.pageHtml,
+			headers: new Headers({ "content-type": "text/html" }),
+		}));
+
+		const endpoints = await new Micropub(baseOptions).getEndpointsFromUrl(
+			baseOptions.me,
+		);
+		assert.equal(endpoints.auth, fullOptions.authEndpoint);
+		assert.equal(endpoints.token, fullOptions.tokenEndpoint);
+		assert.equal(fetchMock.mock.calls.length, 1);
+	});
+
+	it("clears metadata callback validation after legacy discovery", async () => {
+		let discovery = "metadata";
+		const fetchMock = mock.method(global, "fetch", (url) => {
+			if (url === baseOptions.me) {
+				return {
+					ok: true,
+					url: baseOptions.me,
+					text: () =>
+						discovery === "metadata"
+							? serverData.metadataPageHtml
+							: serverData.pageHtml,
+					headers: new Headers({ "content-type": "text/html" }),
+				};
+			}
+
+			if (url === "https://example.com/metadata") {
+				return {
+					ok: true,
+					json: () => ({ ...serverData.metadata, issuer: "https://example.com/" }),
+					headers: new Headers({ "content-type": "application/json" }),
+				};
+			}
+
+			return {
+				ok: true,
+				json: () => ({
+					access_token: serverData.token,
+					me: baseOptions.me,
+					scope: "create delete update",
+				}),
+			};
+		});
+		const micropub = new Micropub(fullOptions);
+
+		await micropub.getEndpointsFromUrl(baseOptions.me);
+		discovery = "legacy";
+		await micropub.getEndpointsFromUrl(baseOptions.me);
+		const token = await micropub.getToken({ code: "code", state: "state" });
+
+		assert.equal(token, serverData.token);
+		assert.equal(micropub.options.issuer, undefined);
+		assert.equal(micropub.options.metadataUrl, undefined);
+		assert.equal(fetchMock.mock.calls.length, 4);
+	});
+
+	it("rejects metadata with a non-JSON content type before parsing", async () => {
+		const fetchMock = mock.method(global, "fetch", (url) => {
+			if (url === baseOptions.me) {
+				return {
+					ok: true,
+					url: baseOptions.me,
+					text: () => serverData.metadataPageHtml,
+					headers: new Headers({ "content-type": "text/html" }),
+				};
+			}
+
+			return {
+				ok: true,
+				json: () => JSON.parse("not JSON"),
+				headers: new Headers({ "content-type": "text/plain" }),
+			};
+		});
+
+		await assert.rejects(
+			new Micropub(baseOptions).getEndpointsFromUrl(baseOptions.me),
+			MicropubError,
+		);
+		assert.equal(fetchMock.mock.calls.length, 2);
+	});
+
+	for (const [name, metadataResponse, message] of [
+		["a non-OK response", undefined, undefined],
+		["invalid JSON", () => { throw new SyntaxError("invalid JSON"); }, undefined],
+		[
+			"a missing issuer",
+			{ ...serverData.metadata, issuer: "" },
+			"IndieAuth metadata issuer is required",
+		],
+		[
+			"an invalid endpoint URL",
+			{ ...serverData.metadata, authorization_endpoint: "not a URL" },
+			"IndieAuth metadata authorization_endpoint must be an absolute URL",
+		],
+		[
+			"an insecure issuer",
+			{ ...serverData.metadata, issuer: "http://indieauth.example/" },
+			"IndieAuth metadata issuer must use HTTPS",
+		],
+		[
+			"an issuer query",
+			{ ...serverData.metadata, issuer: "https://indieauth.example/?query" },
+			"IndieAuth metadata issuer must not include a query",
+		],
+		[
+			"an issuer fragment",
+			{ ...serverData.metadata, issuer: "https://indieauth.example/#fragment" },
+			"IndieAuth metadata issuer must not include a fragment",
+		],
+		[
+			"metadata outside the issuer prefix",
+			{ ...serverData.metadata, issuer: "https://other.example/" },
+			"IndieAuth metadata issuer must be a prefix of the metadata URL",
+		],
+	]) {
+		it(`rejects metadata with ${name}`, async () => {
+			mock.method(global, "fetch", (url) => {
+				if (url === baseOptions.me) {
+					return {
+						ok: true,
+						url: baseOptions.me,
+						text: () => serverData.metadataPageHtml,
+						headers: new Headers({ "content-type": "text/html" }),
+					};
+				}
+
+				return {
+					ok: metadataResponse !== undefined,
+					json: typeof metadataResponse === "function"
+						? metadataResponse
+						: () => metadataResponse,
+					headers: new Headers({ "content-type": "application/json" }),
+				};
+			});
+
+			await assert.rejects(
+				new Micropub(baseOptions).getEndpointsFromUrl(baseOptions.me),
+				(err: unknown) => {
+					assert.ok(err instanceof MicropubError);
+					if (message) {
+						assert.equal(err.message, message);
+						if (typeof metadataResponse === "object" && metadataResponse !== null) {
+							for (const value of Object.values(metadataResponse)) {
+								if (typeof value === "string" && value) {
+									assert.equal(err.message.includes(value), false);
+								}
+							}
+						}
+					}
+					return true;
+				},
+			);
+		});
+	}
+
+	it("accepts metadata without PKCE capability or unknown fields", async () => {
+		mock.method(global, "fetch", (url) => {
+			if (url === baseOptions.me) {
+				return {
+					ok: true,
+					url: baseOptions.me,
+					text: () => serverData.metadataPageHtml,
+					headers: new Headers({ "content-type": "text/html" }),
+				};
+			}
+
+			return {
+				ok: true,
+				json: () => ({
+					issuer: "https://example.com/",
+					authorization_endpoint: "https://indieauth.example/auth",
+					token_endpoint: "https://indieauth.example/token",
+					custom_metadata: true,
+				}),
+				headers: new Headers({ "content-type": "application/json" }),
+			};
+		});
+
+		const endpoints = await new Micropub(baseOptions).getEndpointsFromUrl(
+			baseOptions.me,
+		);
+		assert.equal(endpoints.auth, "https://indieauth.example/auth");
+	});
+
 	it("Get token", async () => {
 		mock.method(global, "fetch", () => ({
 			status: 200,
@@ -133,6 +428,286 @@ describe("Micropub", () => {
 		const micropub = new Micropub(fullOptions);
 		const token = await micropub.getToken("code");
 		assert.equal(token, serverData.token);
+	});
+
+	it("Get token - returned me has same auth endpoint via discovery", async () => {
+		const differentMe = "https://other-user.example.com";
+		const pageHtmlWithAuth = `<html><head>
+			<link rel="authorization_endpoint" href="${serverData.endpoints.authorization_endpoint}" />
+			<link rel="token_endpoint" href="${serverData.endpoints.token_endpoint}" />
+			<link rel="micropub" href="${serverData.endpoints.micropub}" />
+		</head></html>`;
+
+		mock.method(global, "fetch", (url: string) => {
+			if (url === differentMe || url.startsWith(differentMe)) {
+				return {
+					status: 200,
+					ok: true,
+					text: () => pageHtmlWithAuth,
+					headers: new Headers({ "Content-Type": "text/html" }),
+				};
+			}
+
+			return {
+				status: 200,
+				ok: true,
+				json: () => ({
+					access_token: serverData.token,
+					me: differentMe,
+					scope: "create delete update",
+				}),
+			};
+		});
+
+		const micropub = new Micropub(fullOptions);
+		const token = await micropub.getToken("code");
+		assert.equal(token, serverData.token);
+	});
+
+	it("Get token - returned me has different auth endpoint throws error", async () => {
+		const differentMe = "https://attacker.example.com";
+		const pageHtmlWithDifferentAuth = `<html><head>
+			<link rel="authorization_endpoint" href="https://attacker.example.com/auth" />
+			<link rel="token_endpoint" href="https://attacker.example.com/token" />
+			<link rel="micropub" href="https://attacker.example.com/micropub" />
+		</head></html>`;
+
+		mock.method(global, "fetch", (url: string) => {
+			if (url === differentMe || url.startsWith(differentMe)) {
+				return {
+					status: 200,
+					ok: true,
+					text: () => pageHtmlWithDifferentAuth,
+					headers: new Headers({ "Content-Type": "text/html" }),
+				};
+			}
+
+			return {
+				status: 200,
+				ok: true,
+				json: () => ({
+					access_token: serverData.token,
+					me: differentMe,
+					scope: "create delete update",
+				}),
+			};
+		});
+
+		const micropub = new Micropub(fullOptions);
+		await assert.rejects(() => micropub.getToken("code"), (err: unknown) => {
+			assert.ok(err instanceof MicropubError);
+			assert.ok(
+				err.message.includes("authorization"),
+				`Expected error about authorization, got: ${err.message}`,
+			);
+			return true;
+		});
+	});
+
+	it("Get token - exact me match skips re-discovery", async () => {
+		let discoveryCallCount = 0;
+		mock.method(global, "fetch", (url: string) => {
+			if (url === baseOptions.me || url.startsWith(baseOptions.me)) {
+				discoveryCallCount++;
+			}
+			return {
+				status: 200,
+				ok: true,
+				json: () => ({
+					access_token: serverData.token,
+					me: baseOptions.me,
+					scope: "create delete update",
+				}),
+			};
+		});
+
+		const micropub = new Micropub(fullOptions);
+		await micropub.getToken("code");
+		assert.equal(discoveryCallCount, 0);
+	});
+
+	it("exchanges a metadata callback after validating its state and issuer", async () => {
+		const fetchMock = mock.method(global, "fetch", () => ({
+			status: 200,
+			ok: true,
+			json: () => ({
+				access_token: serverData.token,
+				me: baseOptions.me,
+				scope: "create delete update",
+			}),
+		}));
+		const micropub = new Micropub({
+			...fullOptions,
+			issuer: "https://indieauth.example/",
+			metadataUrl: "https://indieauth.example/metadata",
+			state: "expected-state",
+		});
+
+		const token = await micropub.getToken({
+			code: "code",
+			state: "expected-state",
+			iss: "https://indieauth.example/",
+		});
+
+		assert.equal(token, serverData.token);
+		assert.equal(fetchMock.mock.calls.length, 1);
+		const request = fetchMock.mock.calls[0].arguments[1] as RequestInit;
+		const body = new URLSearchParams(request.body as string);
+		assert.equal(body.get("code"), "code");
+		assert.equal(body.has("state"), false);
+		assert.equal(body.has("iss"), false);
+	});
+
+	// IndieAuth 5.2.1 Authorization Response: validate state and iss before the grant.
+	it("rejects a metadata callback without a code before fetching", async () => {
+		const fetchMock = mock.method(global, "fetch", () => ({}));
+		const micropub = new Micropub({
+			...fullOptions,
+			issuer: "https://indieauth.example/",
+			metadataUrl: "https://indieauth.example/metadata",
+			state: "expected-state",
+		});
+
+		await assert.rejects(
+			micropub.getToken({
+				state: "expected-state",
+				iss: "https://indieauth.example/",
+			} as unknown as { code: string; state: string; iss: string }),
+			(err: unknown) =>
+				err instanceof MicropubError &&
+				err.message === "Authorization response code is required",
+		);
+		assert.equal(fetchMock.mock.calls.length, 0);
+	});
+
+	// IndieAuth 5.2.1 Authorization Response: validate state and iss before the grant.
+	it("rejects a metadata callback with an empty code before fetching", async () => {
+		const fetchMock = mock.method(global, "fetch", () => ({}));
+		const micropub = new Micropub({
+			...fullOptions,
+			issuer: "https://indieauth.example/",
+			metadataUrl: "https://indieauth.example/metadata",
+			state: "expected-state",
+		});
+
+		await assert.rejects(
+			micropub.getToken({
+				code: "",
+				state: "expected-state",
+				iss: "https://indieauth.example/",
+			}),
+			(err: unknown) =>
+				err instanceof MicropubError &&
+				err.message === "Authorization response code is required",
+		);
+		assert.equal(fetchMock.mock.calls.length, 0);
+	});
+
+	// IndieAuth 5.2.1 Authorization Response: validate state and iss before the grant.
+	it("rejects a metadata callback without its state before fetching", async () => {
+		const fetchMock = mock.method(global, "fetch", () => ({}));
+		const micropub = new Micropub({
+			...fullOptions,
+			issuer: "https://indieauth.example/",
+			metadataUrl: "https://indieauth.example/metadata",
+			state: "expected-state",
+		});
+
+		await assert.rejects(
+			micropub.getToken({
+				code: "code",
+				iss: "https://indieauth.example/",
+			}),
+			(err: unknown) =>
+				err instanceof MicropubError &&
+				err.message === "Authorization response state is required",
+		);
+		assert.equal(fetchMock.mock.calls.length, 0);
+	});
+
+	// IndieAuth 5.2.1 Authorization Response: validate state and iss before the grant.
+	it("rejects a metadata callback with a mismatched state before fetching", async () => {
+		const fetchMock = mock.method(global, "fetch", () => ({}));
+		const micropub = new Micropub({
+			...fullOptions,
+			issuer: "https://indieauth.example/",
+			metadataUrl: "https://indieauth.example/metadata",
+			state: "expected-state",
+		});
+
+		await assert.rejects(
+			micropub.getToken({
+				code: "code",
+				state: "unexpected-state",
+				iss: "https://indieauth.example/",
+			}),
+			(err: unknown) =>
+				err instanceof MicropubError &&
+				err.message ===
+					"Authorization response state does not match the authorization request",
+		);
+		assert.equal(fetchMock.mock.calls.length, 0);
+	});
+
+	// IndieAuth 5.2.1 Authorization Response: validate state and iss before the grant.
+	it("rejects a metadata callback without its issuer before fetching", async () => {
+		const fetchMock = mock.method(global, "fetch", () => ({}));
+		const micropub = new Micropub({
+			...fullOptions,
+			issuer: "https://indieauth.example/",
+			metadataUrl: "https://indieauth.example/metadata",
+			state: "expected-state",
+		});
+
+		await assert.rejects(
+			micropub.getToken({ code: "code", state: "expected-state" }),
+			(err: unknown) =>
+				err instanceof MicropubError &&
+				err.message === "Authorization response issuer is required",
+		);
+		assert.equal(fetchMock.mock.calls.length, 0);
+	});
+
+	// IndieAuth 5.2.1 Authorization Response: validate state and iss before the grant.
+	it("rejects a metadata callback with a mismatched issuer before fetching", async () => {
+		const fetchMock = mock.method(global, "fetch", () => ({}));
+		const micropub = new Micropub({
+			...fullOptions,
+			issuer: "https://indieauth.example/",
+			metadataUrl: "https://indieauth.example/metadata",
+			state: "expected-state",
+		});
+
+		await assert.rejects(
+			micropub.getToken({
+				code: "code",
+				state: "expected-state",
+				iss: "https://another-indieauth.example/",
+			}),
+			(err: unknown) =>
+				err instanceof MicropubError &&
+				err.message ===
+					"Authorization response issuer does not match the discovered metadata issuer",
+		);
+		assert.equal(fetchMock.mock.calls.length, 0);
+	});
+
+	it("exchanges a legacy callback with matching state and no issuer", async () => {
+		const fetchMock = mock.method(global, "fetch", () => ({
+			status: 200,
+			ok: true,
+			json: () => ({
+				access_token: serverData.token,
+				me: baseOptions.me,
+				scope: "create delete update",
+			}),
+		}));
+		const micropub = new Micropub(fullOptions);
+
+		const token = await micropub.getToken({ code: "code", state: "state" });
+
+		assert.equal(token, serverData.token);
+		assert.equal(fetchMock.mock.calls.length, 1);
 	});
 
 	it("Get auth endpoint", async () => {
