@@ -26,7 +26,7 @@
 	"author": "Grant Richmond <mail@grant.codes> (https://grant.codes)",
 	"license": "MIT",
 	"dependencies": {
-		"qs": "^6.17.1",
+		"qs": "^6.17.2",
 		"rel-parser": "^2.0.0"
 	},
 	"scripts": {
@@ -44,9 +44,9 @@
 		"trailingComma": "all"
 	},
 	"devDependencies": {
-		"@biomejs/biome": "2.6.10",
+		"@biomejs/biome": "2.6.11",
 		"@grantcodes/commit": "^2.0.0",
-		"@types/node": "^26.6.11",
+		"@types/node": "^26.6.12",
 		"@types/qs": "^6.15.1",
 		"npm-run-all": "^4.1.5",
 		"tsup": "^9.0.0",
@@ -59,5 +59,5 @@
 		"LICENSE",
 		"README.md"
 	],
-	"packageManager": "pnpm@12.26.0"
+	"packageManager": "pnpm@12.29.0"
 }
