@@ -17,4 +17,16 @@ const pageHtml = `
   </html>
 `;
 
-export { pageHtml };
+const metadataPageHtml = `
+  <!DOCTYPE html>
+  <html lang="en">
+    <head>
+      <link rel="micropub" href="https://example.com/micropub" />
+      <link rel="indieauth-metadata" href="/metadata" />
+      <link rel="authorization_endpoint" href="https://legacy.example/auth" />
+      <link rel="token_endpoint" href="https://legacy.example/token" />
+    </head>
+  </html>
+`;
+
+export { metadataPageHtml, pageHtml };

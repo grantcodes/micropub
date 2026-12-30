@@ -28,6 +28,8 @@ interface MicropubOptions {
 	clientId?: string;
 	redirectUri?: string;
 	codeVerifier?: string;
+	issuer?: string;
+	metadataUrl?: string;
 }
 
 type MicropubOptionsKey = keyof MicropubOptions;
@@ -44,6 +46,8 @@ const OPTIONS_KEYS: MicropubOptionsKey[] = [
 	"clientId",
 	"redirectUri",
 	"codeVerifier",
+	"issuer",
+	"metadataUrl",
 ];
 
 const DEFAULT_SETTINGS: MicropubOptions = {
@@ -67,6 +71,24 @@ interface MicropubEndpointsReponse {
 	auth: string | null;
 	token: string | null;
 	micropub: string | null;
+}
+
+interface IndieAuthMetadata {
+	issuer: string;
+	authorization_endpoint: string;
+	token_endpoint: string;
+}
+
+interface DiscoveredEndpoints {
+	endpoints: MicropubEndpointsReponse;
+	metadata?: IndieAuthMetadata;
+	metadataUrl?: URL;
+}
+
+interface TokenRequest {
+	code: string;
+	state?: string;
+	iss?: string;
 }
 
 type MicropubPostCreateFormat = "json" | "form" | "multipart";
@@ -102,6 +124,7 @@ class Micropub {
 			"tokenEndpoint",
 			"micropubEndpoint",
 			"mediaEndpoint",
+			"metadataUrl",
 		];
 		for (const key of urlOptions) {
 			if (options[key]) {
@@ -116,6 +139,89 @@ class Micropub {
 		}
 
 		this.#options = { ...this.#options, ...options };
+	}
+
+	private async getIndieAuthMetadata(
+		metadataUrl: URL,
+	): Promise<IndieAuthMetadata> {
+		const response = await this.fetch({
+			url: metadataUrl.href,
+			headers: new Headers({ accept: "application/json" }),
+			method: "GET",
+		});
+
+		if (!response.ok) {
+			throw new MicropubError(
+				"IndieAuth metadata request failed",
+				response.status,
+			);
+		}
+
+		let metadata: unknown;
+		try {
+			metadata = await response.json();
+		} catch (err) {
+			throw new MicropubError("Failed to parse IndieAuth metadata", undefined, err);
+		}
+		if (typeof metadata !== "object" || metadata === null) {
+			throw new MicropubError("Invalid IndieAuth metadata");
+		}
+
+		const result = metadata as Partial<IndieAuthMetadata>;
+		if (typeof result.issuer !== "string" || !result.issuer) {
+			throw new MicropubError("IndieAuth metadata issuer is required");
+		}
+		if (
+			typeof result.authorization_endpoint !== "string" ||
+			!result.authorization_endpoint
+		) {
+			throw new MicropubError(
+				"IndieAuth metadata authorization_endpoint is required",
+			);
+		}
+		if (typeof result.token_endpoint !== "string" || !result.token_endpoint) {
+			throw new MicropubError("IndieAuth metadata token_endpoint is required");
+		}
+
+		let issuerUrl: URL;
+		try {
+			issuerUrl = new URL(result.issuer);
+		} catch (_err) {
+			throw new MicropubError("IndieAuth metadata issuer must be an absolute URL");
+		}
+		try {
+			new URL(result.authorization_endpoint);
+		} catch (_err) {
+			throw new MicropubError(
+				"IndieAuth metadata authorization_endpoint must be an absolute URL",
+			);
+		}
+		try {
+			new URL(result.token_endpoint);
+		} catch (_err) {
+			throw new MicropubError(
+				"IndieAuth metadata token_endpoint must be an absolute URL",
+			);
+		}
+
+		if (issuerUrl.protocol !== "https:") {
+			throw new MicropubError("IndieAuth metadata issuer must use HTTPS");
+		}
+		if (issuerUrl.search) {
+			throw new MicropubError("IndieAuth metadata issuer must not include a query");
+		}
+		if (issuerUrl.hash) {
+			throw new MicropubError(
+				"IndieAuth metadata issuer must not include a fragment",
+			);
+		}
+		if (!metadataUrl.href.startsWith(result.issuer)) {
+			throw new MicropubError(
+				"IndieAuth metadata issuer must be a prefix of the metadata URL",
+			);
+		}
+
+		return result as IndieAuthMetadata;
 	}
 
 	/**
@@ -215,6 +321,49 @@ class Micropub {
 		}
 	}
 
+	private async discoverEndpointsFromUrl(
+		url: string,
+	): Promise<DiscoveredEndpoints> {
+		const res = await this.fetch({
+			url,
+			headers: new Headers({
+				accept: "text/html,application/xhtml+xml",
+			}),
+			method: "GET",
+		});
+		const profileUrl = res.url || url;
+		let profileHtml: string | undefined;
+		try {
+			profileHtml = await res.text();
+		} catch (err) {
+			this.handleError(err, "Error reading profile");
+		}
+		const rels = await relParser(
+			profileUrl,
+			profileHtml,
+			Object.fromEntries(res.headers),
+		).catch((err) => {
+			throw new MicropubError("Error parsing profile", 0, err);
+		});
+
+		const endpoints: MicropubEndpointsReponse = {
+			micropub: rels?.micropub?.[0] ?? null,
+			auth: rels?.authorization_endpoint?.[0] ?? null,
+			token: rels?.token_endpoint?.[0] ?? null,
+		};
+
+		const metadataReference = rels?.["indieauth-metadata"]?.[0];
+		if (!metadataReference) {
+			return { endpoints };
+		}
+
+		const metadataUrl = new URL(metadataReference, profileUrl);
+		const metadata = await this.getIndieAuthMetadata(metadataUrl);
+		endpoints.auth = metadata.authorization_endpoint;
+		endpoints.token = metadata.token_endpoint;
+		return { endpoints, metadata, metadataUrl };
+	}
+
 	/**
 	 * Get the various endpoints needed from the given url
 	 * @param  {string} url The url to scrape
@@ -224,26 +373,8 @@ class Micropub {
 	// @ts-expect-error - Error handling in a separate function
 	async getEndpointsFromUrl(url: string): Promise<MicropubEndpointsReponse> {
 		try {
-			const res = await this.fetch({
-				url,
-				headers: new Headers({
-					accept: "text/html,application/xhtml+xml",
-				}),
-				method: "GET",
-			});
-
-			const resHtml = await res.text();
-			const rels = await relParser(
-				url,
-				resHtml,
-				Object.fromEntries(res.headers),
-			);
-
-			const endpoints: MicropubEndpointsReponse = {
-				micropub: rels?.micropub?.[0] ?? null,
-				auth: rels?.authorization_endpoint?.[0] ?? null,
-				token: rels?.token_endpoint?.[0] ?? null,
-			};
+			const { endpoints, metadata, metadataUrl } =
+				await this.discoverEndpointsFromUrl(url);
 
 			if (!endpoints.micropub || !endpoints.auth || !endpoints.token) {
 				throw new MicropubError("Required endpoints not found");
@@ -254,6 +385,8 @@ class Micropub {
 				micropubEndpoint: endpoints.micropub,
 				tokenEndpoint: endpoints.token,
 				authEndpoint: endpoints.auth,
+				issuer: metadata?.issuer,
+				metadataUrl: metadataUrl?.href,
 			};
 
 			return endpoints;
@@ -264,12 +397,12 @@ class Micropub {
 
 	/**
 	 * Exchanges a code for an access token
-	 * @param {string} code A code received from the auth endpoint
+	 * @param {string | TokenRequest} request A code or authorization response
 	 * @throws {MicropubError} If the token request fails
 	 * @return {Promise<string>} Promise which resolves with the access token on success
 	 */
 	// @ts-expect-error - Error handling in a separate function
-	async getToken(code: string): Promise<string> {
+	async getToken(request: string | TokenRequest): Promise<string> {
 		this.checkRequiredOptions([
 			"me",
 			"clientId",
@@ -278,12 +411,46 @@ class Micropub {
 		]);
 
 		const { me, clientId, redirectUri, tokenEndpoint, codeVerifier } = this.options;
+		const tokenRequest =
+			typeof request === "string" ? { code: request } : request;
+
+		if (typeof request !== "string" && typeof tokenRequest !== "undefined") {
+			if (!tokenRequest.code) {
+				throw new MicropubError("Authorization response code is required");
+			}
+
+			if (this.options.issuer && !tokenRequest.state) {
+				throw new MicropubError("Authorization response state is required");
+			}
+
+			if (this.options.issuer && !tokenRequest.iss) {
+				throw new MicropubError("Authorization response issuer is required");
+			}
+
+			if (
+				tokenRequest.state !== undefined &&
+				tokenRequest.state !== this.options.state
+			) {
+				throw new MicropubError(
+					"Authorization response state does not match the authorization request",
+				);
+			}
+
+			if (
+				this.options.issuer &&
+				tokenRequest.iss !== this.options.issuer
+			) {
+				throw new MicropubError(
+					"Authorization response issuer does not match the discovered metadata issuer",
+				);
+			}
+		}
 
 		try {
 			const data = {
 				grant_type: "authorization_code",
 				me,
-				code,
+				code: tokenRequest.code,
 				client_id: clientId,
 				redirect_uri: redirectUri,
 				code_verifier: codeVerifier
@@ -309,10 +476,13 @@ class Micropub {
 				throw new MicropubError("Invalid token response");
 			}
 
-			const urlResult = new URL(result.me);
-			const urlOptions = new URL(me);
-			if (urlResult.hostname !== urlOptions.hostname) {
-				throw new MicropubError("The me values do not share the same hostname");
+			if (result.me !== me) {
+				const { endpoints } = await this.discoverEndpointsFromUrl(result.me);
+				if (endpoints.auth !== this.options.authEndpoint) {
+					throw new MicropubError(
+						"Authorization server confirmation failed: the returned me URL does not use the same authorization_endpoint",
+					);
+				}
 			}
 
 			this.options = { token: result.access_token };
